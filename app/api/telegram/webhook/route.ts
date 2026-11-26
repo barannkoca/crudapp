@@ -4,7 +4,7 @@ import connectDB from '@/lib/mongodb';
 import { Note } from '@/models/Note';
 import { Customer } from '@/models/Customer';
 import { OpportunityService } from '@/src/services/opportunity.service';
-import { parseNoteAudio, parseNoteText } from '@/lib/gemini-notes';
+import { parseNoteAudio, parseNoteText, ParsedNoteResult } from '@/lib/gemini-notes';
 import {
   answerCallbackQuery,
   buildReminderKeyboard,
@@ -39,7 +39,10 @@ async function tryMatchCustomer(kisiAdi: string | null): Promise<string | null> 
       parts.length >= 2
         ? {
             ad: new RegExp(escapedFirst, 'i'),
-            soyad: new RegExp(parts.slice(1).join(' ').replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'),
+            soyad: new RegExp(
+              parts.slice(1).join(' ').replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+              'i'
+            ),
           }
         : {
             $or: [
@@ -57,7 +60,6 @@ async function tryMatchCustomer(kisiAdi: string | null): Promise<string | null> 
 
 function getTomorrowAtNineIstanbul(): Date {
   const now = new Date();
-  // Istanbul UTC+3: yarının tarihi + 09:00:00+03:00
   const istanbulParts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Europe/Istanbul',
     year: 'numeric',
@@ -65,6 +67,201 @@ function getTomorrowAtNineIstanbul(): Date {
     day: '2-digit',
   }).format(new Date(now.getTime() + 24 * 60 * 60 * 1000));
   return new Date(`${istanbulParts}T09:00:00+03:00`);
+}
+
+function getEndOfTodayIstanbul(now: Date): Date {
+  const todayIstanbul = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Europe/Istanbul',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now);
+  return new Date(`${todayIstanbul}T23:59:59+03:00`);
+}
+
+async function sendNotesList(chatId: string | number, onlyToday: boolean) {
+  const now = new Date();
+  const endOfToday = getEndOfTodayIstanbul(now);
+
+  const query: Record<string, unknown> = { durum: 'bekliyor' };
+  if (onlyToday) {
+    query.hatirlatma_tarihi = { $ne: null, $lte: endOfToday };
+  }
+
+  const notes = await Note.find(query)
+    .sort({ hatirlatma_tarihi: 1, createdAt: -1 })
+    .limit(15)
+    .lean();
+
+  if (notes.length === 0) {
+    await sendTelegramMessage(
+      chatId,
+      onlyToday
+        ? '✅ Bugün için bekleyen veya gecikmiş hatırlatmanız yok.'
+        : '✅ Bekleyen notunuz bulunmuyor.'
+    );
+    return;
+  }
+
+  const lines = notes.map((n: any, i: number) => {
+    const dateStr = n.hatirlatma_tarihi
+      ? ` — ⏰ ${formatIstanbulDate(n.hatirlatma_tarihi)}`
+      : '';
+    const isOverdue = n.hatirlatma_tarihi && new Date(n.hatirlatma_tarihi) < now;
+    const prefix = isOverdue ? '🔴' : '📌';
+    return `${i + 1}. ${prefix} <b>${escapeHtml(n.baslik)}</b>${dateStr}`;
+  });
+
+  await sendTelegramMessage(
+    chatId,
+    `${onlyToday ? '📅 <b>Bugünkü & Geciken Hatırlatmalar</b>' : '📋 <b>Bekleyen Notlar</b>'}\n\n${lines.join('\n')}`
+  );
+}
+
+async function sendExpiringList(chatId: string | number) {
+  const opportunityService = new OpportunityService();
+  const expiringRes = await opportunityService.getExpiringOpportunities(60);
+  const expiringList: any[] =
+    expiringRes.success && Array.isArray(expiringRes.data)
+      ? [...expiringRes.data].sort((a, b) => (a.daysLeft ?? 999) - (b.daysLeft ?? 999))
+      : [];
+
+  if (expiringList.length === 0) {
+    await sendTelegramMessage(
+      chatId,
+      '✅ Önümüzdeki 60 gün içinde süresi dolacak izin/işlem bulunmuyor.'
+    );
+    return;
+  }
+
+  const lines = expiringList.slice(0, 20).map((opp, idx) => {
+    const name = opp.musteri
+      ? `${opp.musteri.ad || ''} ${opp.musteri.soyad || ''}`.trim()
+      : 'Bilinmeyen Müşteri';
+    const typeLabel =
+      opp.islem_turu === 'ikamet_izni'
+        ? 'İkamet İzni'
+        : opp.islem_turu === 'calisma_izni'
+          ? 'Çalışma İzni'
+          : 'Diğer İşlem';
+    const days = typeof opp.daysLeft === 'number' ? opp.daysLeft : 0;
+    const badge = days <= 7 ? '🔴' : days <= 30 ? '🟠' : '🟡';
+    const dateStr = opp.expirationDate
+      ? new Intl.DateTimeFormat('tr-TR', {
+          timeZone: 'Europe/Istanbul',
+          day: '2-digit',
+          month: '2-digit',
+          year: 'numeric',
+        }).format(new Date(opp.expirationDate))
+      : '-';
+    return `${idx + 1}. ${badge} <b>${escapeHtml(name)}</b> — ${typeLabel}\n    📅 ${dateStr} · <b>${days} gün kaldı</b>`;
+  });
+
+  await sendTelegramMessage(
+    chatId,
+    `⏳ <b>Süresi Yaklaşan İzinler (60 Gün)</b>\n\n${lines.join('\n\n')}`
+  );
+}
+
+async function sendSearchResults(chatId: string | number, queryText: string) {
+  const escaped = queryText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const regex = new RegExp(escaped, 'i');
+
+  const notes = await Note.find({
+    $or: [{ baslik: regex }, { icerik: regex }, { kisi_adi: regex }],
+  })
+    .sort({ createdAt: -1 })
+    .limit(10)
+    .lean();
+
+  if (notes.length === 0) {
+    await sendTelegramMessage(
+      chatId,
+      `🔍 "<b>${escapeHtml(queryText)}</b>" ile ilgili kayıtlı not bulunamadı.`
+    );
+    return;
+  }
+
+  const lines = notes.map((n: any, i: number) => {
+    const statusIcon = n.durum === 'tamamlandi' ? '✅' : '📌';
+    const dateStr = n.hatirlatma_tarihi
+      ? `\n    ⏰ ${formatIstanbulDate(n.hatirlatma_tarihi)}`
+      : '';
+    return `${i + 1}. ${statusIcon} <b>${escapeHtml(n.baslik)}</b>\n    ${escapeHtml(String(n.icerik || '').slice(0, 140))}${dateStr}`;
+  });
+
+  await sendTelegramMessage(
+    chatId,
+    `🔍 <b>"${escapeHtml(queryText)}" için bulunan notlar:</b>\n\n${lines.join('\n\n')}`
+  );
+}
+
+async function handleParsedAssistantResult(
+  chatId: string | number,
+  parsed: ParsedNoteResult,
+  isVoice: boolean
+) {
+  if (parsed.intent === 'chat') {
+    await sendTelegramMessage(
+      chatId,
+      escapeHtml(
+        parsed.reply ||
+          'Merhaba! Yeni not veya hatırlatma eklemek, bugünkü işlerini sormak ya da süresi yaklaşan izinleri görmek için bana yazabilir veya ses kaydı gönderebilirsin.'
+      )
+    );
+    return;
+  }
+
+  if (parsed.intent === 'list_today') {
+    await sendNotesList(chatId, true);
+    return;
+  }
+
+  if (parsed.intent === 'list_all_notes') {
+    await sendNotesList(chatId, false);
+    return;
+  }
+
+  if (parsed.intent === 'list_expiring') {
+    await sendExpiringList(chatId);
+    return;
+  }
+
+  if (parsed.intent === 'search_notes' && parsed.search_query) {
+    await sendSearchResults(chatId, parsed.search_query);
+    return;
+  }
+
+  // Varsayılan: create_note
+  const matchedCustomerId = await tryMatchCustomer(parsed.kisi_adi);
+  const created = await Note.create({
+    baslik: parsed.baslik,
+    icerik: parsed.icerik,
+    musteri_id: matchedCustomerId,
+    kisi_adi: parsed.kisi_adi,
+    hatirlatma_tarihi: parsed.hatirlatma_tarihi ? new Date(parsed.hatirlatma_tarihi) : null,
+    oncelik: parsed.oncelik,
+    durum: 'bekliyor',
+    kaynak: 'telegram',
+  });
+
+  const replyLines = [
+    isVoice ? '🎙 <b>Sesli not kaydedildi</b>' : '📝 <b>Not kaydedildi</b>',
+    `<b>Başlık:</b> ${escapeHtml(created.baslik)}`,
+    parsed.kisi_adi ? `<b>Kişi:</b> ${escapeHtml(parsed.kisi_adi)}` : null,
+    created.hatirlatma_tarihi
+      ? `⏰ <b>Hatırlatma:</b> ${formatIstanbulDate(created.hatirlatma_tarihi)}`
+      : '📌 Hatırlatma tarihi belirtilmedi (düz not).',
+    !parsed.usedAI && parsed.aiError
+      ? `\n⚠️ <i>AI ayrıştırma çalışmadı: ${escapeHtml(parsed.aiError)}</i>`
+      : null,
+  ].filter(Boolean);
+
+  await sendTelegramMessage(
+    chatId,
+    replyLines.join('\n'),
+    buildReminderKeyboard(String(created._id))
+  );
 }
 
 export async function POST(request: NextRequest) {
@@ -189,13 +386,14 @@ export async function POST(request: NextRequest) {
         [
           '👋 <b>Turnalar Göç Asistan Bot</b>',
           '',
-          'Bana doğrudan <b>yazılı</b> veya <b>sesli</b> not gönderebilirsiniz.',
-          'Örnek: <i>"Ahmet Bey ile görüştüm, yarın saat 14:00\'te evrakları isteyeceğim"</i>',
+          'Bana doğal dille <b>yazabilir</b> veya <b>sesli mesaj</b> gönderebilirsin:',
+          '• <i>"Ahmet Bey ile görüştüm, yarın 14:00\'te evrakları iste"</i>',
+          '• <i>"Bugün ne hatırlatmalarım var?"</i>',
+          '• <i>"Süresi biten ikamet izni var mı?"</i>',
+          '• <i>"Ahmet Bey ile ne konuşmuştuk?"</i>',
           '',
-          '<b>Komutlar:</b>',
-          '/bugun — Bugünkü ve geciken hatırlatmalar',
-          '/liste — Bekleyen tüm hatırlatmalar',
-          '/bitenler — Süresi yaklaşan ikamet/çalışma izinleri',
+          '<b>Kısayol Komutlar:</b>',
+          '/bugun · /liste · /bitenler',
         ].join('\n')
       );
       return NextResponse.json({ ok: true });
@@ -204,93 +402,21 @@ export async function POST(request: NextRequest) {
     await connectDB();
 
     if (text === '/bitenler') {
-      const opportunityService = new OpportunityService();
-      const expiringRes = await opportunityService.getExpiringOpportunities(60);
-      const expiringList: any[] =
-        expiringRes.success && Array.isArray(expiringRes.data)
-          ? [...expiringRes.data].sort((a, b) => (a.daysLeft ?? 999) - (b.daysLeft ?? 999))
-          : [];
-
-      if (expiringList.length === 0) {
-        await sendTelegramMessage(
-          chatId,
-          '✅ Önümüzdeki 60 gün içinde süresi dolacak izin/işlem bulunmuyor.'
-        );
-        return NextResponse.json({ ok: true });
-      }
-
-      const lines = expiringList.slice(0, 20).map((opp, idx) => {
-        const name = opp.musteri
-          ? `${opp.musteri.ad || ''} ${opp.musteri.soyad || ''}`.trim()
-          : 'Bilinmeyen Müşteri';
-        const typeLabel =
-          opp.islem_turu === 'ikamet_izni'
-            ? 'İkamet İzni'
-            : opp.islem_turu === 'calisma_izni'
-              ? 'Çalışma İzni'
-              : 'Diğer İşlem';
-        const days = typeof opp.daysLeft === 'number' ? opp.daysLeft : 0;
-        const badge = days <= 7 ? '🔴' : days <= 30 ? '🟠' : '🟡';
-        const dateStr = opp.expirationDate
-          ? new Intl.DateTimeFormat('tr-TR', {
-              timeZone: 'Europe/Istanbul',
-              day: '2-digit',
-              month: '2-digit',
-              year: 'numeric',
-            }).format(new Date(opp.expirationDate))
-          : '-';
-        return `${idx + 1}. ${badge} <b>${escapeHtml(name)}</b> — ${typeLabel}\n    📅 ${dateStr} · <b>${days} gün kaldı</b>`;
-      });
-
-      await sendTelegramMessage(
-        chatId,
-        `⏳ <b>Süresi Yaklaşan İzinler (60 Gün)</b>\n\n${lines.join('\n\n')}`
-      );
+      await sendExpiringList(chatId);
       return NextResponse.json({ ok: true });
     }
 
-    if (text === '/bugun' || text === '/liste') {
-      const now = new Date();
-      const endOfToday = new Date(now);
-      endOfToday.setHours(23, 59, 59, 999);
-
-      const query: Record<string, unknown> = { durum: 'bekliyor' };
-      if (text === '/bugun') {
-        query.hatirlatma_tarihi = { $ne: null, $lte: endOfToday };
-      }
-
-      const notes = await Note.find(query)
-        .sort({ hatirlatma_tarihi: 1, createdAt: -1 })
-        .limit(15)
-        .lean();
-
-      if (notes.length === 0) {
-        await sendTelegramMessage(
-          chatId,
-          text === '/bugun'
-            ? '✅ Bugün için bekleyen veya gecikmiş hatırlatmanız yok.'
-            : '✅ Bekleyen notunuz bulunmuyor.'
-        );
-        return NextResponse.json({ ok: true });
-      }
-
-      const lines = notes.map((n: any, i: number) => {
-        const dateStr = n.hatirlatma_tarihi
-          ? ` — ⏰ ${formatIstanbulDate(n.hatirlatma_tarihi)}`
-          : '';
-        const isOverdue = n.hatirlatma_tarihi && new Date(n.hatirlatma_tarihi) < now;
-        const prefix = isOverdue ? '🔴' : '📌';
-        return `${i + 1}. ${prefix} <b>${escapeHtml(n.baslik)}</b>${dateStr}`;
-      });
-
-      await sendTelegramMessage(
-        chatId,
-        `${text === '/bugun' ? '📅 <b>Bugünkü & Geciken Hatırlatmalar</b>' : '📋 <b>Bekleyen Notlar</b>'}\n\n${lines.join('\n')}`
-      );
+    if (text === '/bugun') {
+      await sendNotesList(chatId, true);
       return NextResponse.json({ ok: true });
     }
 
-    // 4. Sesli mesaj işleme (DB'ye ses dosyası kaydedilmez, sadece metin kaydedilir)
+    if (text === '/liste') {
+      await sendNotesList(chatId, false);
+      return NextResponse.json({ ok: true });
+    }
+
+    // 4. Sesli mesaj işleme
     if (message.voice?.file_id) {
       const audioFile = await downloadTelegramFileAsBase64(message.voice.file_id);
       if (!audioFile) {
@@ -302,79 +428,24 @@ export async function POST(request: NextRequest) {
       if (!parsed) {
         await sendTelegramMessage(
           chatId,
-          '⚠️ Sesli not işlenemedi. GEMINI_API_KEY ayarını kontrol edin veya yazılı not gönderin.'
+          '⚠️ Sesli not işlenemedi. Lütfen tekrar deneyin veya yazılı gönderin.'
         );
         return NextResponse.json({ ok: true });
       }
 
-      const matchedCustomerId = await tryMatchCustomer(parsed.kisi_adi);
-      const created = await Note.create({
-        baslik: parsed.baslik,
-        icerik: parsed.icerik,
-        musteri_id: matchedCustomerId,
-        kisi_adi: parsed.kisi_adi,
-        hatirlatma_tarihi: parsed.hatirlatma_tarihi ? new Date(parsed.hatirlatma_tarihi) : null,
-        oncelik: parsed.oncelik,
-        durum: 'bekliyor',
-        kaynak: 'telegram',
-      });
-
-      const replyLines = [
-        '🎙 <b>Sesli not kaydedildi</b>',
-        `<b>Başlık:</b> ${escapeHtml(created.baslik)}`,
-        parsed.kisi_adi ? `<b>Kişi:</b> ${escapeHtml(parsed.kisi_adi)}` : null,
-        created.hatirlatma_tarihi
-          ? `⏰ <b>Hatırlatma:</b> ${formatIstanbulDate(created.hatirlatma_tarihi)}`
-          : '📌 Hatırlatma tarihi belirtilmedi (düz not).',
-      ].filter(Boolean);
-
-      await sendTelegramMessage(
-        chatId,
-        replyLines.join('\n'),
-        buildReminderKeyboard(String(created._id))
-      );
+      await handleParsedAssistantResult(chatId, parsed, true);
       return NextResponse.json({ ok: true });
     }
 
-    // 5. Yazılı not işleme
+    // 5. Yazılı mesaj işleme (akıllı niyet algılama)
     if (text) {
       const parsed = await parseNoteText(text);
-      const matchedCustomerId = await tryMatchCustomer(parsed.kisi_adi);
-
-      const created = await Note.create({
-        baslik: parsed.baslik,
-        icerik: parsed.icerik,
-        musteri_id: matchedCustomerId,
-        kisi_adi: parsed.kisi_adi,
-        hatirlatma_tarihi: parsed.hatirlatma_tarihi ? new Date(parsed.hatirlatma_tarihi) : null,
-        oncelik: parsed.oncelik,
-        durum: 'bekliyor',
-        kaynak: 'telegram',
-      });
-
-      const replyLines = [
-        '📝 <b>Not kaydedildi</b>',
-        `<b>Başlık:</b> ${escapeHtml(created.baslik)}`,
-        parsed.kisi_adi ? `<b>Kişi:</b> ${escapeHtml(parsed.kisi_adi)}` : null,
-        created.hatirlatma_tarihi
-          ? `⏰ <b>Hatırlatma:</b> ${formatIstanbulDate(created.hatirlatma_tarihi)}`
-          : '📌 Hatırlatma tarihi belirtilmedi (düz not).',
-        !parsed.usedAI && parsed.aiError
-          ? `\n⚠️ <i>AI ayrıştırma çalışmadı: ${escapeHtml(parsed.aiError)}</i>`
-          : null,
-      ].filter(Boolean);
-
-      await sendTelegramMessage(
-        chatId,
-        replyLines.join('\n'),
-        buildReminderKeyboard(String(created._id))
-      );
+      await handleParsedAssistantResult(chatId, parsed, false);
     }
 
     return NextResponse.json({ ok: true });
   } catch (error) {
     console.error('Telegram webhook hatası:', error);
-    // Telegram'ın sürekli retry yapmasını önlemek için 200 dönüyoruz
     return NextResponse.json({ ok: true });
   }
 }

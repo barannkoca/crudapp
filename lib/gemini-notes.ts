@@ -1,4 +1,15 @@
+export type AssistantIntent =
+  | 'create_note'
+  | 'chat'
+  | 'list_today'
+  | 'list_all_notes'
+  | 'list_expiring'
+  | 'search_notes';
+
 export interface ParsedNoteResult {
+  intent: AssistantIntent;
+  reply: string | null;
+  search_query: string | null;
   baslik: string;
   icerik: string;
   kisi_adi: string | null;
@@ -8,16 +19,43 @@ export interface ParsedNoteResult {
   aiError?: string;
 }
 
-const NOTE_RESPONSE_SCHEMA = {
+const ASSISTANT_RESPONSE_SCHEMA = {
   type: 'OBJECT',
   properties: {
+    intent: {
+      type: 'STRING',
+      enum: [
+        'create_note',
+        'chat',
+        'list_today',
+        'list_all_notes',
+        'list_expiring',
+        'search_notes',
+      ],
+      description:
+        'Kullanıcı mesajının amacı: "chat" (selamlaşma, teşekkür, genel sohbet), "list_today" (bugünkü/geciken hatırlatmaları sorma), "list_all_notes" (tüm bekleyen notları sorma), "list_expiring" (süresi yaklaşan/biten ikamet veya çalışma izinlerini sorma), "search_notes" (belirli bir kişi/konu hakkında geçmiş not arama), "create_note" (yeni not, görüşme kaydı, toplantı veya hatırlatma ekleme).',
+    },
+    reply: {
+      type: 'STRING',
+      nullable: true,
+      description:
+        'Sadece intent "chat" olduğunda kullanıcıya verilecek kısa, doğal, samimi Türkçe asistan yanıtı. Diğer intentlerde null.',
+    },
+    search_query: {
+      type: 'STRING',
+      nullable: true,
+      description:
+        'Sadece intent "search_notes" olduğunda aranacak kişi adı veya anahtar kelime. Diğer intentlerde null.',
+    },
     baslik: {
       type: 'STRING',
-      description: 'Notun kısa, net ve aksiyon odaklı başlığı (en fazla 100 karakter).',
+      description:
+        'intent "create_note" ise notun kısa ve aksiyon odaklı başlığı (en fazla 100 karakter). Diğer intentlerde boş string olabilir.',
     },
     icerik: {
       type: 'STRING',
-      description: 'Konuşmanın veya notun düzenli tam metni / özeti.',
+      description:
+        'intent "create_note" ise notun veya ses kaydının düzenli tam metni. Diğer intentlerde boş string olabilir.',
     },
     kisi_adi: {
       type: 'STRING',
@@ -28,7 +66,7 @@ const NOTE_RESPONSE_SCHEMA = {
       type: 'STRING',
       nullable: true,
       description:
-        'Hatırlatma tarih ve saati ISO 8601 formatında +03:00 saat dilimiyle (ör: 2026-11-27T22:24:00+03:00). Tarih veya saat belirtilmemişse null. Sadece gün verilmişse saat 09:00:00+03:00 kullan.',
+        'Hatırlatma tarih ve saati ISO 8601 formatında +03:00 saat dilimiyle (ör: 2026-11-27T22:24:00+03:00). Tarih/saat yoksa null. Sadece gün verilmişse saat 09:00:00+03:00 kullan.',
     },
     oncelik: {
       type: 'STRING',
@@ -36,7 +74,7 @@ const NOTE_RESPONSE_SCHEMA = {
       description: 'Notun aciliyetine göre öncelik seviyesi.',
     },
   },
-  required: ['baslik', 'icerik', 'oncelik'],
+  required: ['intent', 'baslik', 'icerik', 'oncelik'],
 };
 
 function getIstanbulNowString(): string {
@@ -65,17 +103,23 @@ function getIstanbulNowString(): string {
 function buildPrompt(extraText?: string): string {
   const istanbulNow = getIstanbulNowString();
   return [
-    'Sen bir danışmanlık ofisinin kişisel iş asistanısın.',
+    'Sen Turnalar Göç Danışmanlık ofisinin kişisel Telegram yapay zeka asistanısın.',
     `Şu anki yerel tarih ve saat (Europe/Istanbul): ${istanbulNow}`,
-    'Kullanıcının mesajını veya ses kaydını analiz et ve Türkçe olarak yapılandırılmış JSON döndür.',
-    'Kurallar:',
-    '- Göreli tarih ve saatleri ("bugün 22.24", "yarın 14:00", "haftaya salı", "2 saat sonra", "cuma öğleden sonra") yukarıdaki güncel tarihe göre tam ISO 8601 (+03:00) formatına çevir.',
+    'Kullanıcının mesajını veya ses kaydını analiz et, önce niyetini (intent) doğru belirle ve Türkçe yapılandırılmış JSON döndür.',
+    'Niyet (intent) kuralları:',
+    '- "merhaba", "selam", "nasılsın", "günaydın", "teşekkürler", "ne yapabilirsin" gibi sohbet/selamlaşma mesajları KESİNLİKLE "chat" olmalı (not kaydetme!) ve "reply" alanına kısa, doğal bir Türkçe cevap yaz.',
+    '- "bugün ne işim var", "bugünkü hatırlatmalarım", "geciken ne var" → "list_today".',
+    '- "bekleyen notlarım neler", "tüm notları göster", "açık notlar" → "list_all_notes".',
+    '- "süresi biten ikamet izni var mı", "yaklaşan izinler", "biten çalışma izinleri" → "list_expiring".',
+    '- "Ahmet Bey ile ne konuşmuştuk", "pasaport notlarını bul" gibi geçmiş not sorguları → "search_notes" ve "search_query" içine aranacak kelime/isim yaz.',
+    '- Yeni bir görüşme notu, toplantı, arama hatırlatması veya yapılacak iş bildiriyorsa → "create_note".',
+    'Tarih kuralları ("create_note" için):',
+    '- Göreli tarih ve saatleri ("bugün 22.24", "yarın 14:00", "haftaya salı", "2 saat sonra", "cuma öğleden sonra") güncel tarihe göre tam ISO 8601 (+03:00) formatına çevir.',
     '- Türkçe saat yazımlarını ("22.24", "22:24", "saat 10", "akşam 8") doğru saate çevir.',
-    '- Tarih/zaman belirtilmemişse hatirlatma_tarihi alanını null bırak.',
-    '- Sadece gün belirtilip saat belirtilmediyse varsayılan saat 09:00:00+03:00 olsun.',
-    '- Başlık kısa ve net olsun (ör: "Toplantı", "Ahmet Bey\'i ara").',
-    '- Acil, hemen, çok önemli gibi ifadeler varsa oncelik "yuksek", aksi halde "normal" olsun.',
-    extraText ? `\nKullanıcı mesajı:\n"""${extraText}"""` : '\nEkteki ses kaydını dinleyip metne dökerek JSON oluştur.',
+    '- Tarih/zaman belirtilmemişse hatirlatma_tarihi null olsun. Sadece gün belirtildiyse saat 09:00:00+03:00 olsun.',
+    extraText
+      ? `\nKullanıcı mesajı:\n"""${extraText}"""`
+      : '\nEkteki ses kaydını dinleyip niyeti ve detayları JSON olarak çıkar.',
   ].join('\n');
 }
 
@@ -84,6 +128,9 @@ function fallbackParse(text: string, aiError?: string): ParsedNoteResult {
   const firstLine = cleaned.split('\n')[0] || cleaned;
   const baslik = firstLine.length > 80 ? `${firstLine.slice(0, 77)}...` : firstLine;
   return {
+    intent: 'create_note',
+    reply: null,
+    search_query: null,
     baslik: baslik || 'Yeni Not',
     icerik: cleaned,
     kisi_adi: null,
@@ -107,8 +154,8 @@ async function callGeminiStructured(
 
   const generationConfig: Record<string, unknown> = {
     responseMimeType: 'application/json',
-    responseSchema: NOTE_RESPONSE_SCHEMA,
-    temperature: 0.1,
+    responseSchema: ASSISTANT_RESPONSE_SCHEMA,
+    temperature: 0.2,
   };
 
   if (model.includes('2.5')) {
@@ -154,8 +201,27 @@ async function callGeminiStructured(
     }
   }
 
+  const validIntents: AssistantIntent[] = [
+    'create_note',
+    'chat',
+    'list_today',
+    'list_all_notes',
+    'list_expiring',
+    'search_notes',
+  ];
+  const intent: AssistantIntent = validIntents.includes(parsed.intent)
+    ? parsed.intent
+    : 'create_note';
+
   return {
     result: {
+      intent,
+      reply:
+        parsed.reply && parsed.reply !== 'null' ? String(parsed.reply).trim() : null,
+      search_query:
+        parsed.search_query && parsed.search_query !== 'null'
+          ? String(parsed.search_query).trim()
+          : null,
       baslik: String(parsed.baslik || 'Yeni Not').slice(0, 200),
       icerik: String(parsed.icerik || parsed.baslik || '').slice(0, 5000),
       kisi_adi:
