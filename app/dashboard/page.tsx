@@ -48,6 +48,14 @@ const ExpiringOpportunities = dynamic(
   }
 )
 
+const UpcomingNotes = dynamic(
+  () => import("@/components/dashboard/UpcomingNotes").then((mod) => mod.UpcomingNotes),
+  {
+    loading: () => <LoadingSkeleton />,
+    ssr: false,
+  }
+)
+
 export default function Page() {
   const [stats, setStats] = useState({
     customers: {
@@ -252,9 +260,10 @@ export default function Page() {
           </Card>
         </div>
 
-        {/* Yaklaşan Bitiş Tarihleri - Yeni Bölüm */}
-        <div className="mb-8">
+        {/* Yaklaşan Bitiş Tarihleri ve Notlar & Hatırlatmalar */}
+        <div className="grid gap-4 grid-cols-1 lg:grid-cols-2 mb-8">
           <ExpiringOpportunities />
+          <UpcomingNotes />
         </div>
 
         {/* Hızlı Erişim */}

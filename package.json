@@ -12,7 +12,9 @@
     "migrate:local": "node scripts/migrate-database.js",
     "migrate:calisma-izni": "node scripts/migrate-calisma-izni-fields.js",
     "migrate:normalize-dates:dry": "node scripts/normalize-dates.js --dry-run",
-    "migrate:normalize-dates": "node scripts/normalize-dates.js"
+    "migrate:normalize-dates": "node scripts/normalize-dates.js",
+    "migrate:notes:dry": "node scripts/migrate-notes.js --dry-run",
+    "migrate:notes": "node scripts/migrate-notes.js"
   },
   "dependencies": {
     "@hookform/resolvers": "^4.1.3",

@@ -14,7 +14,8 @@ import {
   FileCheck,
   Calendar,
   BarChart3,
-  Bird
+  Bird,
+  StickyNote
 } from "lucide-react"
 import Link from "next/link"
 import Image from "next/image"
@@ -95,6 +96,12 @@ const navigationData = {
           url: "/diger-islemler/create",
         },
       ],
+    },
+    {
+      title: "Notlar",
+      url: "/notlar",
+      icon: StickyNote,
+      items: [],
     },
     {
       title: "Analitik",
