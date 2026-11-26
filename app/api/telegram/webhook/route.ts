@@ -359,6 +359,9 @@ export async function POST(request: NextRequest) {
         created.hatirlatma_tarihi
           ? `⏰ <b>Hatırlatma:</b> ${formatIstanbulDate(created.hatirlatma_tarihi)}`
           : '📌 Hatırlatma tarihi belirtilmedi (düz not).',
+        !parsed.usedAI && parsed.aiError
+          ? `\n⚠️ <i>AI ayrıştırma çalışmadı: ${escapeHtml(parsed.aiError)}</i>`
+          : null,
       ].filter(Boolean);
 
       await sendTelegramMessage(
