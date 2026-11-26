@@ -102,7 +102,7 @@ async function callGeminiStructured(
     return { result: null, error: 'GEMINI_API_KEY tanımlı değil' };
   }
 
-  const model = (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim();
+  const model = (process.env.GEMINI_MODEL || 'gemini-3.8-flash').trim();
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
   const generationConfig: Record<string, unknown> = {
@@ -111,7 +111,6 @@ async function callGeminiStructured(
     temperature: 0.1,
   };
 
-  // 2.5 serisinde gereksiz düşünme gecikmesini kapatarak webhook yanıtını hızlandır
   if (model.includes('2.5')) {
     generationConfig.thinkingConfig = { thinkingBudget: 0 };
   }
