@@ -50,11 +50,13 @@ export const config = {
     /*
      * Match all request paths except for the ones starting with:
      * - api/auth (auth API routes)
+     * - api/telegram (Telegram webhook - kendi secret token doğrulaması var)
+     * - api/reminders (Cron hatırlatma endpoint - kendi CRON_SECRET doğrulaması var)
      * - _next/static (static files)
      * - _next/image (image optimization files)
      * - favicon.ico (favicon file)
      * - auth pages (login, register, etc.)
      */
-    "/((?!api/auth|_next/static|_next/image|favicon.ico|auth|signin|signup|register).*)",
+    "/((?!api/auth|api/telegram|api/reminders|_next/static|_next/image|favicon.ico|auth|signin|signup|register).*)",
   ],
 }; 
